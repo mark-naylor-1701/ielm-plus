@@ -36,9 +36,9 @@
   will split vertically; a nil value will split horizontally."
   :type 'boolean)
 
-(defvar ns--elisp-buffers
+(defvar ns--elisp-buffers-windows
   ()
-  "Track the buffer(s) to return to from the ielm repl.")
+  "Track the buffers and associated  to return to from the ielm repl.")
 
 
 ;; Functions
@@ -55,12 +55,13 @@
 Creates the window if it does not exist. Will create the *ielm* buffer
 if necessary."
   (interactive)
-  (setq ns--elisp-buffers (ns--cons (current-buffer) ns--elisp-buffers))
+  (setq ns--elisp-buffers-windows (ns--cons (ns--current-buffer-window) ns--elisp-buffers-windows))
   (let* ((buffer (get-buffer-create "*ielm*"))
          (mode   (progn (set-buffer buffer) major-mode)))
     (unless (equal mode 'inferior-emacs-lisp-mode)
       (ielm buffer))
-    (ns--activate-buffer-window buffer)))
+    (push (list buffer (get-buffer-window buffer t)) ns--elisp-buffers-windows)
+    (ns--activate-buffer-window)))
 
 (defun ns-jump-to-elisp ()
   "This function activates a elisp window, maybe.
@@ -69,9 +70,10 @@ If an elisp buffer, that was a source of a jump to the ielm window,
 still exists, jump to that buffer, creating a new window if necessary."
   (interactive)
   ;; Ensure that all the buffers on the stack are still live.
-  (setq ns--elisp-buffers (seq-filter #'buffer-live-p ns--elisp-buffers))
-  (when-let ((buffer (pop ns--elisp-buffers))) ; The first live buffer.
-    (ns--activate-buffer-window buffer)))
+  (setq ns--elisp-buffers-windows (seq-filter #'ns--buffer-live-p ns--elisp-buffers-windows))
+  (when-let* ((buffer-window (pop ns--elisp-buffers-windows))) ; The first live buffer.
+    ;; Currently gets what ever window happens to be firs.
+    (ns--activate-buffer-window (first buffer-window))))
 
 (define-key emacs-lisp-mode-map (kbd "C-c C-z")            #'ns-jump-to-ielm)
 (define-key lisp-interaction-mode-map (kbd "C-c C-z")      #'ns-jump-to-ielm)
@@ -83,7 +85,7 @@ still exists, jump to that buffer, creating a new window if necessary."
 (defun ns--activate-buffer-window (buffer-or-name)
   "If the buffer is live, activate its window, if any. Create a new
 window (possibly a new frame) if necessary."
-  (when-let ((buffer (get-buffer buffer-or-name)))
+  (when-let* ((buffer (get-buffer buffer-or-name)))
     (let (window)
       (cond
        ((setq window (get-buffer-window buffer))
@@ -100,7 +102,7 @@ window (possibly a new frame) if necessary."
           (error nil))
         (prog1
             (select-window window)
-            (switch-to-buffer buffer)))
+          (switch-to-buffer buffer)))
 
        (t
         (let ((frame (make-frame)))
@@ -108,11 +110,27 @@ window (possibly a new frame) if necessary."
           (switch-to-buffer buffer)
           (selected-window)))))))
 
-(defun ns--window-buffer-name (&optional obj)
-  "If OBJ is a window, return the name of its buffer."
-  (when (or (null obj)
-            (windowp obj))
-    (buffer-name (window-buffer obj))))
+(defun ns--activate-buffer-window ()
+  "If the buffer is live, activate its window, if any. Create a new
+window (possibly a new frame) if necessary."
+  (if-let* ((bw (cl-first ns--elisp-buffers-windows))
+            (b  (cl-first bw))
+            (w  (cl-second bw)))
+    (cond
+     ((window-live-p w)
+      (progn (select-window w)
+             (select-frame-set-input-focus (window-frame w))
+             w))
+     ;;(condition-2 body-2)
+     (t nil))
+    )
+)
+
+;; (defun ns--window-buffer-name (&optional obj)
+;;   "If OBJ is a window, return the name of its buffer."
+;;   (when (or (null obj)
+;;             (windowp obj))
+;;     (buffer-name (window-buffer obj))))
 
 (defun ns--split-window-before (&optional win)
   "This function will create a new window. Splits WIN if supplied.
@@ -135,14 +153,36 @@ either be below or to the right of the current window."
 
 (defun ns--cons (newelt place)
   "If NEWELT is not the first item of PLACE, push it onto the stack."
-  (if-not (eq newelt (cl-first place))
+  (if (not (equal newelt (cl-first place)))
     (cons newelt place)
     place))
 
-(defun ns--buffer-in-window (obj)
-  "Return OBJ if it is a buffer and belongs to an active window?"
-  (when (bufferp obj)
-    (cl-first (member obj (mapcar #'window-buffer (window-list))))))
+;;TODO: Schedule for delete.
+;; (defun ns--buffer-in-window (obj)
+;;   "Return OBJ if it is a buffer and belongs to an active window?"
+;;   (when (bufferp obj)
+;;     (cl-first (member obj (mapcar #'window-buffer (window-list))))))
+
+(defun ns--buffer-match-p (obj buffer-or-name)
+  "Does OBJ contain the buffer identified by BUFFER-OR-NAME?"
+  (let ((bfr (get-buffer buffer-or-name)))
+    (eq bfr (cl-first obj))))
+
+(defun ns--matching-buffers-windows (buffer-or-name)
+  "From the buffer-window structures, retrieve the ones matching
+BUFFER-OR-NAME."
+  (let* ((filter (lambda (x) (ns--buffer-match-p x buffer-or-name))))
+   (seq-filter filter ns--elisp-buffers-windows)))
+
+(defun ns--current-buffer-window ()
+  "Create structure that captures a buffer and the window it is displayed in."
+  (list (current-buffer) (selected-window)))
+
+(defun ns--buffer-live-p (pair)
+  "Does the buffer-window PAIR refer to a live buffer?"
+  (buffer-live-p (first pair)))
+
+
 
 ;; ------------------------------------------------------------------------------
 ;; BSD 3-Clause License
