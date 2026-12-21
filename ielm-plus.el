@@ -13,41 +13,57 @@
 ;; File:  ielm-plus.el
 ;; Date:  2026-Feb-27
 
-
-
-;; TODO: Add code (modify data structure) so that jump from repl goes to the
-;; window issuing the jump from. Currently jumps to the window (if any) of the
-;; first one found that matches the buffer.
-
-
 
 ;;; Code:
 
 ;; Needed because of key binding to inferior-emacs-lisp-mode-map will cause an
-;; error if this require doesn't pull in its definition.0
+;; error if this require doesn't pull in its definition.
 (require 'ielm)
+
+(require 'mwn-macros)
 
 
 ;; Values
-
-(defcustom ns--split-vertical-flag
-  t
-  "Controls whether window splits are done top/bottom or left/right. A non-nil
-  will split vertically; a nil value will split horizontally."
-  :type 'boolean)
 
 (defvar ns--elisp-buffers
   ()
   "Track the buffer(s) to return to from the ielm repl.")
 
+(defvar ns--directions
+  '(vertical horizontal longest)
+  "Structure controlling splitting options.")
+
 
 ;; Functions
 ;; Public
 
-(defun ns-toggle-split-vertical ()
-  "Change the orientation of window splitting."
+(defmacro push-unless-first (newelt place)
+  "Push NEWELT onto PLACE unless it is already at the head."
+  (let ((this-elt (gensym)))
+    `(let ((,this-elt ,newelt))
+       (if-not (equal ,this-elt (cl-first ,place))
+               (push ,this-elt ,place)
+               ,place))))
+
+(defmacro pop-but-last (place)
+  "If there are more than one item in the list, pop and return the head. If
+only one item, preserve the stack and return the item."
+  `(if (cdr ,place)
+       (pop ,place)
+     (cl-first ,place)))
+
+(defun ns-rotate-directions ()
+  "Change the prefered splitting method for `'split-window-sensibly' and
+`pop-to-buffer'. Regenerate the splitter and popper functions."
   (interactive)
-  (setq ns--split-vertical-flag (not ns--split-vertical-flag)))
+  (setq
+   split-window-preferred-direction
+   (cl-first
+    (setq ns--directions
+          (append (cdr ns--directions)
+                  (list (cl-first ns--directions))))))
+  (ns--gen-functions)
+  ns--directions)
 
 (defun ns-jump-to-ielm ()
   "This function activates an ielm window.
@@ -55,12 +71,12 @@
 Creates the window if it does not exist. Will create the *ielm* buffer
 if necessary."
   (interactive)
-  (setq ns--elisp-buffers (ns--cons (current-buffer) ns--elisp-buffers))
+  (push-unless-first (current-buffer) ns--elisp-buffers)
   (let* ((buffer (get-buffer-create "*ielm*"))
          (mode   (progn (set-buffer buffer) major-mode)))
     (unless (equal mode 'inferior-emacs-lisp-mode)
       (ielm buffer))
-    (ns--activate-buffer-window buffer)))
+    (pop-to-buffer buffer)))
 
 (defun ns-jump-to-elisp ()
   "This function activates a elisp window, maybe.
@@ -70,8 +86,8 @@ still exists, jump to that buffer, creating a new window if necessary."
   (interactive)
   ;; Ensure that all the buffers on the stack are still live.
   (setq ns--elisp-buffers (seq-filter #'buffer-live-p ns--elisp-buffers))
-  (when-let ((buffer (pop ns--elisp-buffers))) ; The first live buffer.
-    (ns--activate-buffer-window buffer)))
+  (when-let* ((buffer (pop-but-last ns--elisp-buffers))) ; The first live buffer.
+    (pop-to-buffer buffer)))
 
 (define-key emacs-lisp-mode-map (kbd "C-c C-z")            #'ns-jump-to-ielm)
 (define-key lisp-interaction-mode-map (kbd "C-c C-z")      #'ns-jump-to-ielm)
@@ -80,69 +96,69 @@ still exists, jump to that buffer, creating a new window if necessary."
 
 ;; Private
 
-(defun ns--activate-buffer-window (buffer-or-name)
-  "If the buffer is live, activate its window, if any. Create a new
-window (possibly a new frame) if necessary."
-  (when-let ((buffer (get-buffer buffer-or-name)))
-    (let (window)
-      (cond
-       ((setq window (get-buffer-window buffer))
-        (select-window window))
+;; Values
 
-       ((setq window (get-buffer-window buffer 0))
-        (progn
-          (select-window window)
-          (select-frame-set-input-focus (window-frame window))
-          window))
+(defvar ns--preferred-width 31 "Minimum width for splitting.")
 
-       ((condition-case nil
-            (setq window (split-window))
-          (error nil))
-        (prog1
-            (select-window window)
-            (switch-to-buffer buffer)))
+(defvar ns--preferred-height 10 "Minimum height for splitting.")
 
-       (t
-        (let ((frame (make-frame)))
-          (select-frame-set-input-focus frame)
-          (switch-to-buffer buffer)
-          (selected-window)))))))
-
-(defun ns--window-buffer-name (&optional obj)
-  "If OBJ is a window, return the name of its buffer."
-  (when (or (null obj)
-            (windowp obj))
-    (buffer-name (window-buffer obj))))
-
-(defun ns--split-window-before (&optional win)
-  "This function will create a new window. Splits WIN if supplied.
-
-Depending upon ielm-plus--split-vertical-flag, the new window will
-either be above or to the left of the current window."
-  (split-window
-   win
-   nil
-   (if ns--split-vertical-flag 'above 'left)))
-
-(defun ns--split-window-after (&optional win)
-  "This function will create a new window. It splits WIN, if supplied.
-
-Depending upon the ielm-plus--split-vertical-flag, the new window will
-either be below or to the right of the current window."
-  (if ns--split-vertical-flag
-      (split-window-vertically nil win)
-    (split-window-horizontally nil win)))
-
-(defun ns--cons (newelt place)
-  "If NEWELT is not the first item of PLACE, push it onto the stack."
-  (if-not (eq newelt (cl-first place))
-    (cons newelt place)
-    place))
+;; Functions/macros
 
 (defun ns--buffer-in-window (obj)
   "Return OBJ if it is a buffer and belongs to an active window?"
   (when (bufferp obj)
     (cl-first (member obj (mapcar #'window-buffer (window-list))))))
+
+(defun ns--split-window-wrapper (fnc &optional direction width height)
+  "Create a splitting function that temporarily rebinds the dynamic variables
+that control behavior."
+  (lambda (&rest args)
+    (let ((old-direction split-window-preferred-direction)
+          (old-width     split-width-threshold)
+          (old-height    split-height-threshold))
+     (setf split-window-preferred-direction (or direction old-direction)
+           split-width-threshold            (or width     old-width)
+           split-height-threshold           (or height    old-height))
+     (prog1
+         (apply fnc args)
+         (setf split-window-preferred-direction old-direction
+               split-width-threshold            old-width
+               split-height-threshold           old-height)))))
+
+(defun ns--builder (sym fnc)
+  "Given a symbol and a function, create a window splitter function on that symbol."
+  (defalias
+    sym
+    (ns--split-window-wrapper
+     fnc
+     (cl-first ns--directions)
+     ns--preferred-width
+     ns--preferred-height)))
+
+(defun ns--splitter ()
+  "Create the splitter function."
+  (ns--builder
+   'ns--split-window-sensibly+
+   #'split-window-sensibly))
+
+(defun ns--popper ()
+  "Create the popper function."
+  (ns--builder
+   'ns--pop-to-buffer+
+   #'pop-to-buffer))
+
+(defun ns--gen-functions ()
+  "Create the splitter and popper functions."
+  (ns--splitter)
+  (ns--popper))
+
+;; Initialize the dynamically generated functions.
+(ns--gen-functions)
+
+;; ------------------------------------------------------------------------------
+;; scratch
+
+
 
 ;; ------------------------------------------------------------------------------
 ;; BSD 3-Clause License
