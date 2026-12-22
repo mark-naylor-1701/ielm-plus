@@ -79,10 +79,10 @@ if necessary."
     (pop-to-buffer buffer)))
 
 (defun ns-jump-to-elisp ()
-  "This function activates a elisp window, maybe.
+  "This function activates a elisp window.
 
 If an elisp buffer, that was a source of a jump to the ielm window,
-still exists, jump to that buffer, creating a new window if necessary."
+still exists, pop to that buffer."
   (interactive)
   ;; Ensure that all the buffers on the stack are still live.
   (setq ns--elisp-buffers (seq-filter #'buffer-live-p ns--elisp-buffers))
@@ -116,14 +116,15 @@ that control behavior."
     (let ((old-direction split-window-preferred-direction)
           (old-width     split-width-threshold)
           (old-height    split-height-threshold))
-     (setf split-window-preferred-direction (or direction old-direction)
-           split-width-threshold            (or width     old-width)
-           split-height-threshold           (or height    old-height))
-     (prog1
-         (apply fnc args)
+      (setf split-window-preferred-direction (or direction old-direction)
+            split-width-threshold            (or width     old-width)
+            split-height-threshold           (or height    old-height))
+      (condition-case nil
+        (apply fnc args)
+        (t
          (setf split-window-preferred-direction old-direction
                split-width-threshold            old-width
-               split-height-threshold           old-height)))))
+               split-height-threshold           old-height))))))
 
 (defun ns--builder (sym fnc)
   "Given a symbol and a function, create a window splitter function on that symbol."
