@@ -22,6 +22,9 @@
 
 (require 'mwn-macros)
 
+
+;;; TODO: Manage the widdow splitting control values in via closure.
+
 
 ;; Values
 
