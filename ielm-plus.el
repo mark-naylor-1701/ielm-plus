@@ -22,9 +22,6 @@
 
 (require 'mwn-macros)
 
-
-;;; TODO: Manage the widdow splitting control values in via closure.
-
 
 ;; Values
 
@@ -35,6 +32,10 @@
 (defvar ns--directions
   '(vertical horizontal longest)
   "Structure controlling splitting options.")
+
+(defvar ns--preferred-width 31 "Minimum width for splitting.")
+
+(defvar ns--preferred-height 10 "Minimum height for splitting.")
 
 
 ;; Functions
@@ -55,114 +56,64 @@ only one item, preserve the stack and return the item."
        (pop ,place)
      (cl-first ,place)))
 
-(defun ns-rotate-directions ()
-  "Change the prefered splitting method for `'split-window-sensibly' and
-`pop-to-buffer'. Regenerate the splitter and popper functions."
-  (interactive)
-  (setq
-   split-window-preferred-direction
-   (cl-first
-    (setq ns--directions
-          (append (cdr ns--directions)
-                  (list (cl-first ns--directions))))))
-  (ns--gen-functions)
-  ns--directions)
 
-(defun ns-jump-to-ielm ()
-  "This function activates an ielm window.
+(let ((directions ns--directions)
+      (width      ns--preferred-width)
+      (height     ns--preferred-height))
+
+  (defun ns-rotate-directions ()
+    "Change the prefered splitting method for `'split-window-sensibly' and
+`pop-to-buffer'."
+    (interactive)
+    (setq directions
+          (append (cdr directions)
+                  (list (cl-first directions)))))
+
+  (defun ns-get-directions ()
+    (interactive)
+    directions)
+
+  (defun ns-jump-to-ielm ()
+    "This function activates an ielm window.
 
 Creates the window if it does not exist. Will create the *ielm* buffer
 if necessary."
-  (interactive)
-  (push-unless-first (current-buffer) ns--elisp-buffers)
-  (let* ((buffer (get-buffer-create "*ielm*"))
-         (mode   (progn (set-buffer buffer) major-mode)))
-    (unless (equal mode 'inferior-emacs-lisp-mode)
-      (ielm buffer))
-    (pop-to-buffer buffer)))
+    (interactive)
+    (push-unless-first (current-buffer) ns--elisp-buffers)
+    (let* ((buffer (get-buffer-create "*ielm*"))
+           (mode   (progn (set-buffer buffer) major-mode)))
+      (unless (equal mode 'inferior-emacs-lisp-mode)
+        (ielm buffer))
+      (ns--activate-window buffer)))
 
-(defun ns-jump-to-elisp ()
-  "This function activates a elisp window.
+  (defun ns-jump-to-elisp ()
+    "This function activates a elisp window.
 
 If an elisp buffer, that was a source of a jump to the ielm window,
 still exists, pop to that buffer."
-  (interactive)
-  ;; Ensure that all the buffers on the stack are still live.
-  (setq ns--elisp-buffers (seq-filter #'buffer-live-p ns--elisp-buffers))
-  (when-let* ((buffer (pop-but-last ns--elisp-buffers))) ; The first live buffer.
-    (pop-to-buffer buffer)))
+    (interactive)
+    ;; Ensure that all the buffers on the stack are still live.
+    (setq ns--elisp-buffers (seq-filter #'buffer-live-p ns--elisp-buffers))
+    (when-let* ((buffer (pop-but-last ns--elisp-buffers))) ; The first live buffer.
+      (ns--activate-window buffer)))
 
-(define-key emacs-lisp-mode-map (kbd "C-c C-z")            #'ns-jump-to-ielm)
-(define-key lisp-interaction-mode-map (kbd "C-c C-z")      #'ns-jump-to-ielm)
-(define-key inferior-emacs-lisp-mode-map (kbd "C-c C-z")   #'ns-jump-to-elisp)
+  
+  ;; Private
 
-
-;; Private
+  ;; Values
 
-;; Values
+  ;; Functions/macros
+  (defun ns--activate-window (buffer)
+    "Jump to a window with the supplied buffer. Temporarily reset window
+splitting control values."
+    (let ((split-window-preferred-direction (cl-first directions))
+          (split-width-threshold            width)
+          (split-height-threshold           height))
+      (pop-to-buffer buffer)))
 
-(defvar ns--preferred-width 31 "Minimum width for splitting.")
-
-(defvar ns--preferred-height 10 "Minimum height for splitting.")
-
-;; Functions/macros
-
-(defun ns--buffer-in-window (obj)
-  "Return OBJ if it is a buffer and belongs to an active window?"
-  (when (bufferp obj)
-    (cl-first (member obj (mapcar #'window-buffer (window-list))))))
-
-(defun ns--split-window-wrapper (fnc &optional direction width height)
-  "Create a splitting function that temporarily rebinds the dynamic variables
-that control behavior."
-  (lambda (&rest args)
-    (let ((old-direction split-window-preferred-direction)
-          (old-width     split-width-threshold)
-          (old-height    split-height-threshold))
-      (setf split-window-preferred-direction (or direction old-direction)
-            split-width-threshold            (or width     old-width)
-            split-height-threshold           (or height    old-height))
-      (condition-case nil
-        (apply fnc args)
-        (t
-         (setf split-window-preferred-direction old-direction
-               split-width-threshold            old-width
-               split-height-threshold           old-height))))))
-
-(defun ns--builder (sym fnc)
-  "Given a symbol and a function, create a window splitter function on that symbol."
-  (defalias
-    sym
-    (ns--split-window-wrapper
-     fnc
-     (cl-first ns--directions)
-     ns--preferred-width
-     ns--preferred-height)))
-
-(defun ns--splitter ()
-  "Create the splitter function."
-  (ns--builder
-   'ns--split-window-sensibly+
-   #'split-window-sensibly))
-
-(defun ns--popper ()
-  "Create the popper function."
-  (ns--builder
-   'ns--pop-to-buffer+
-   #'pop-to-buffer))
-
-(defun ns--gen-functions ()
-  "Create the splitter and popper functions."
-  (ns--splitter)
-  (ns--popper))
-
-;; Initialize the dynamically generated functions.
-(ns--gen-functions)
-
-;; ------------------------------------------------------------------------------
-;; scratch
-
-
+  (define-key inferior-emacs-lisp-mode-map (kbd "C-c C-z") #'ns-jump-to-elisp)
+  (define-key emacs-lisp-mode-map          (kbd "C-c C-z") #'ns-jump-to-ielm)
+  (define-key lisp-interaction-mode-map    (kbd "C-c C-z") #'ns-jump-to-ielm))
 
 ;; ------------------------------------------------------------------------------
 ;; BSD 3-Clause License
